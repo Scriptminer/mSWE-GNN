@@ -176,9 +176,8 @@ def main(config, checkpoint_path):
                     #**temporal_test_dataset_parameters,
                     #overview_file='database/overview.csv')
 
-    test_dataset = [temporal_test_dataset.get(ds_idx, whole_dataset=True, clip_length=801) for ds_idx in [0,1]]
+    temporal_test_dataset = [temporal_test_dataset.get(ds_idx, custom_slice=slice(0,801)) for ds_idx in [0,1]]
     # Rollout error and time
-    temporal_test_dataset = to_temporal_dataset(test_dataset, rollout_steps=-1, **temporal_test_dataset_parameters)
     print("Begin Testing proper\n")
     test_dataloader = DataLoader(temporal_test_dataset, batch_size=20, shuffle=False)
 

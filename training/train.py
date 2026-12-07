@@ -304,14 +304,14 @@ class ZarrDataset(torch_geometric.data.Dataset):
 
         super().__init__(root, transform, pre_transform, pre_filter)
     
-    def get(self, idx, whole_dataset=False, clip_length=None):
+    def get(self, idx, custom_slice=False):
         """Return temporal_data sample at idx, or whole non-temporal dataset.
 
         Args:
             idx: index of temporal data sample in the concatenated list of samples from all datasets.
-                If whole_dataset=True, this is instead the index of the desired dataset.
-            whole_dataset: if False, return a single temporal sample. If True, return a whole non-temporal dataset.
-            clip_length: clips whole dataset to first clip_length time steps. Ignored if whole_dataset=False.
+                If custom_slice is set, this is used instead to construct a custom sample.
+            custom_slice: if False, return a single temporal sample. If True, create a sample using the provided
+                slice of the whole dataset.
         """
         # Find mesh data
         data = copy.copy(self.mesh_common) # A new object is created, whose keys all point to the existing (never changing) underlying self.mesh_common object values. Zarr attributes later added to this new data object do not modify self.mesh_common's attributes.
@@ -319,7 +319,7 @@ class ZarrDataset(torch_geometric.data.Dataset):
         self._scalers = scalers
         
         # Find Zarr data
-        if whole_dataset:
+        if custom_slice:
             dataset_idx = idx
         else:
             dataset_idx = np.searchsorted(self.start_indices, idx, side="right") - 1 # Index in self.dataset_zarrs of the dataset containing the desired item at overall index idx
@@ -331,19 +331,20 @@ class ZarrDataset(torch_geometric.data.Dataset):
             zarr_data.load()
 
         for data_var in zarr_data.data_vars:
-            if whole_dataset:
-                temporal_slice = np.s_[:, :clip_length] # If clip_length is None, take all timesteps
+            if custom_slice:
+                temporal_slice = np.s_[:, custom_slice] # If clip_length is None, take all timesteps
             else:
                 temporal_slice = np.s_[:, internal_idx : internal_idx+n_timesteps] # Extract only the required part of the Zarr file
-            #print(f"Getting slice {temporal_slice} for variable {data_var} (whole_dataset={whole_dataset}) of shape {zarr_data[data_var][temporal_slice].shape}")
+            #print(f"Getting slice {temporal_slice} for variable {data_var} (custom_slice={custom_slice}) of shape {zarr_data[data_var][temporal_slice].shape}")
             data[data_var] = torch.FloatTensor(zarr_data[data_var][temporal_slice].values) # Extract only the required part of the Zarr file
         # Create x, edge_attr, y
         dataset = create_data_attr([data], scalers=scalers, device=self.device, **self.dataset_parameters, **self.selected_node_features, **self.selected_edge_features)[0]
-        if whole_dataset:
-            return dataset
         # Convert to single temporal data object
         temporal_data = to_temporal(dataset, self.previous_t, self.time_start, self.time_stop, self.rollout_steps)[0]
-        temporal_data.time += internal_idx # Time correction
+        if custom_slice:
+            temporal_data.time += custom_slice.start # Time correction
+        else:
+            temporal_data.time += internal_idx # Time correction
         return temporal_data
     
     def len(self):
