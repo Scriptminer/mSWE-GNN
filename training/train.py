@@ -243,6 +243,7 @@ class ZarrDataset(torch_geometric.data.Dataset):
         self.rollout_steps = temporal_dataset_parameters["rollout_steps"]
         self.time_start = temporal_dataset_parameters["previous_t"] - 1 # Override time_start and time_stop to extract a single data object
         self.time_stop = -1
+        self.data_slice = slice(*temporal_dataset_parameters["data_slice"]) if temporal_dataset_parameters["data_slice"] is not None else slice(None) # Use whole dataset if data_slice is not provided
 
         self.selected_node_features = selected_node_features
         self.selected_edge_features = selected_edge_features
@@ -267,7 +268,7 @@ class ZarrDataset(torch_geometric.data.Dataset):
                         group=param,
                         engine="zarr",
                         chunks={} # Use the chunking defined in the zarr file
-                    )[param] for param in ["wd","Vx","Vy","BC"]
+                    )[param][data_slice] for param in ["wd","Vx","Vy","BC"]
                 } # Lazy-load all zarr datasets
 
                 ### ISEL METHOD

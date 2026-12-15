@@ -37,6 +37,7 @@ temporal_dataset_parameters:
   previous_t    : 3
   time_start    : 0
   time_stop     : -1 #*int(60/temporal_res)
+  data_slice    : [0, 10800, 10] # 10 second resolution, 3 hours
 
 # Models hyperparameters
 models:
