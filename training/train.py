@@ -224,6 +224,18 @@ class LightningTrainer(L.LightningModule):
         self.log("val_loss", val_loss, prog_bar=True)
         self.log("val_CSI_005", CSI_005, prog_bar=True)
         self.log("val_CSI_03", CSI_03, prog_bar=False)
+    
+    def on_validation_epoch_end(self):
+        if self.trainer.is_global_zero:  # Only perform once (even if in distributed training)
+            slice_3hr = slice(0, 1080)
+            temporal_validation_data = [self.trainer.datamodule.temporal_val_dataset.get_slice(ds_idx, slice_3hr) for ds_idx in range(len(self.trainer.datamodule.temporal_val_dataset.dataset_zarrs))]
+            temporal_validation_data = torch_geometric.data.Batch.from_data_list(temporal_validation_data)
+            predicted_rollout = rollout_test(self.model, temporal_validation_data)
+            with open(f"predictions_{time.strftime('%Y-%m-%d-%H%M')}.npz", "wb") as f:
+                np.savez_compressed(f, predictions=torch.Tensor.numpy(predicted_rollout, force=True))
+            with open(f"predictions_{time.strftime('%Y-%m-%d-%H%M')}.pkl", "wb") as f:
+                pickle.dump(predicted_rollout, f)
+            # TODO: complete
 
     def predict_step(self, batch, batch_idx):     
         predicted_rollout = rollout_test(self.model, batch, save_volume_diff=True)
@@ -268,7 +280,7 @@ class ZarrDataset(torch_geometric.data.Dataset):
                         group=param,
                         engine="zarr",
                         chunks={} # Use the chunking defined in the zarr file
-                    )[param][data_slice] for param in ["wd","Vx","Vy","BC"]
+                    )[param][self.data_slice] for param in ["wd","Vx","Vy","BC"]
                 } # Lazy-load all zarr datasets
 
                 ### ISEL METHOD
@@ -305,51 +317,47 @@ class ZarrDataset(torch_geometric.data.Dataset):
 
         super().__init__(root, transform, pre_transform, pre_filter)
     
-    def get(self, idx, custom_slice=False):
-        """Return temporal_data sample at idx, or whole non-temporal dataset.
+    def get(self, idx):
+        """Return temporal_data sample at idx
 
         Args:
             idx: index of temporal data sample in the concatenated list of samples from all datasets.
-                If custom_slice is set, this is used instead to construct a custom sample.
-            custom_slice: if False, return a single temporal sample. If True, create a sample using the provided
-                slice of the whole dataset.
+        """        
+        # Find Zarr data
+        dataset_idx = np.searchsorted(self.start_indices, idx, side="right") - 1 # Index in self.dataset_zarrs of the dataset containing the desired item at overall index idx
+        internal_idx = idx - self.start_indices[dataset_idx] # Index of desired item within zarr_data
+        n_timesteps = self.previous_t + self.rollout_steps
+        
+        sample_slice = slice(internal_idx, internal_idx + n_timesteps) # Extract only the required part of the Zarr file
+        return self.get_slice(dataset_idx, sample_slice)
+
+    def get_slice(self, dataset_idx, sample_slice):
+        """Return temporal_data sample from dataset_idx at the timesteps specified by sample_slice
+        Args:
+            dataset_idx: index of the dataset in self.dataset_zarrs
+            sample_slice: slice object specifying the timesteps to extract from the dataset
         """
         # Find mesh data
         data = copy.copy(self.mesh_common) # A new object is created, whose keys all point to the existing (never changing) underlying self.mesh_common object values. Zarr attributes later added to this new data object do not modify self.mesh_common's attributes.
         scalers = get_scalers([data], copy.copy(self.scalers)) if self._scalers is None else self._scalers
         self._scalers = scalers
-        
-        # Find Zarr data
-        if custom_slice:
-            dataset_idx = idx
-        else:
-            dataset_idx = np.searchsorted(self.start_indices, idx, side="right") - 1 # Index in self.dataset_zarrs of the dataset containing the desired item at overall index idx
-            internal_idx = idx - self.start_indices[dataset_idx] # Index of desired item within zarr_data
-            n_timesteps = self.previous_t + self.rollout_steps
         zarr_data = self.dataset_zarrs[dataset_idx]  # Dataset zarr file containing zarr data for the desired item
-        
+
         if self.sequential_access:
             zarr_data.load()
 
         for data_var in zarr_data.data_vars:
-            if custom_slice:
-                temporal_slice = np.s_[:, custom_slice] # If clip_length is None, take all timesteps
-            else:
-                temporal_slice = np.s_[:, internal_idx : internal_idx+n_timesteps] # Extract only the required part of the Zarr file
-            #print(f"Getting slice {temporal_slice} for variable {data_var} (custom_slice={custom_slice}) of shape {zarr_data[data_var][temporal_slice].shape}")
+            temporal_slice = np.s_[:, sample_slice] # Construct numpy slice into zarr_data
+            # print(f"Getting slice {temporal_slice} for variable {data_var} (custom_slice={custom_slice}) of shape {zarr_data[data_var][temporal_slice].shape}")
             data[data_var] = torch.FloatTensor(zarr_data[data_var][temporal_slice].values) # Extract only the required part of the Zarr file
         # Create x, edge_attr, y
         dataset = create_data_attr([data], scalers=scalers, device=self.device, **self.dataset_parameters, **self.selected_node_features, **self.selected_edge_features)[0]
         # Convert to single temporal data object
         temporal_data = to_temporal(dataset, self.previous_t, self.time_start, self.time_stop, self.rollout_steps)[0]
-        if custom_slice:
-            temporal_data.time += custom_slice.start # Time correction
-        else:
-            temporal_data.time += internal_idx # Time correction
+        temporal_data.time += sample_slice.start # Time correction
         return temporal_data
     
     def len(self):
-        #return min(40, sum(self.dataset_lengths))
         return sum(self.dataset_lengths)
 
     def get_whole_dataset(self, dataset_idx):
