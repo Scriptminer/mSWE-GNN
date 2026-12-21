@@ -280,8 +280,13 @@ class ZarrDataset(torch_geometric.data.Dataset):
                         group=param,
                         engine="zarr",
                         chunks={} # Use the chunking defined in the zarr file
-                    )[param][self.data_slice] for param in ["wd","Vx","Vy","BC"]
+                    )[param] for param in ["wd","Vx","Vy","BC"]
                 } # Lazy-load all zarr datasets
+
+                # Cut datasets to only include the required time slice
+                for param in ["wd","Vx","Vy"]:
+                    parameters[param] = parameters[param].sel(time=self.data_slice) # Select only the required time slice
+                parameters["BC"] = parameters["BC"].sel(time=self.data_slice)
 
                 ### ISEL METHOD
                 if indices == {}:
